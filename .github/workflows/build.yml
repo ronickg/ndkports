@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write      # sign build provenance via Sigstore
+      attestations: write  # store the attestation on the repo
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -184,6 +186,57 @@ jobs:
           gpg --armor --detach-sign "$ZIP_FILE"
           echo "zipFile=$ZIP_FILE" >> "$GITHUB_OUTPUT"
 
+      - name: Write verification report
+        id: report
+        env:
+          LIB: ${{ inputs.library }}
+          FULL_VERSION: ${{ steps.version.outputs.fullVersion }}
+          ZIP_FILE: ${{ steps.artifacts.outputs.zipFile }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          REPORT="build/distributions/${LIB}-${FULL_VERSION}-verification.txt"
+          CLANG="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          {
+            echo "ndkports verification report: ${LIB} ${FULL_VERSION}"
+            echo
+            echo "== Build"
+            echo "Repository:  ${GITHUB_REPOSITORY}"
+            echo "Commit:      ${GITHUB_SHA} (${GITHUB_REF_NAME})"
+            echo "Workflow:    ${RUN_URL} (attempt ${GITHUB_RUN_ATTEMPT})"
+            echo "Built at:    $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Runner:      ${ImageOS:-unknown} ${ImageVersion:-}"
+            echo "NDK:         $(grep Pkg.Revision "$ANDROID_NDK_HOME/source.properties" | cut -d= -f2 | tr -d ' ')"
+            echo "Clang:       $("$CLANG" --version | head -1)"
+            echo "JDK:         $(java -version 2>&1 | head -1)"
+            echo
+            echo "== Upstream source verification"
+            if [ -f "build/verification/${LIB}-source.txt" ]; then
+              cat "build/verification/${LIB}-source.txt"
+            else
+              echo "This port's build does not record an upstream checksum or signature check."
+            fi
+            echo
+            echo "== Published files (SHA-256)"
+            (cd "${LIB}/build/repository" && find . -type f \( -name '*.aar' -o -name '*.pom' -o -name '*.module' \) | sort | xargs sha256sum)
+            echo
+            echo "== Release bundle (SHA-256)"
+            (cd build/distributions && sha256sum "$ZIP_FILE")
+            echo
+            echo "== How to check this release"
+            echo "gh attestation verify <downloaded .aar, .zip or this report> --repo ${GITHUB_REPOSITORY}"
+          } > "$REPORT"
+          gpg --armor --detach-sign "$REPORT"
+          cat "$REPORT"
+          echo "reportFile=$(basename "$REPORT")" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build/distributions/${{ steps.artifacts.outputs.zipFile }}
+            build/distributions/${{ steps.report.outputs.reportFile }}
+            ${{ inputs.library }}/build/repository/**/*.aar
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
@@ -192,6 +245,8 @@ jobs:
             build/distributions/${{ steps.artifacts.outputs.zipFile }}.asc
             build/distributions/${{ steps.artifacts.outputs.zipFile }}.sha1
             build/distributions/${{ steps.artifacts.outputs.zipFile }}.sha256
+            build/distributions/${{ steps.report.outputs.reportFile }}
+            build/distributions/${{ steps.report.outputs.reportFile }}.asc
           tag_name: ${{ inputs.library }}-${{ steps.version.outputs.fullVersion }}
           name: ${{ inputs.library }} ${{ steps.version.outputs.fullVersion }}
           target_commitish: ${{ github.sha }}
@@ -272,6 +327,12 @@ jobs:
 
             - [repo1.maven.org](https://repo1.maven.org/maven2/io/github/ronickg/${{ inputs.library }}/${{ steps.version.outputs.fullVersion }}/)
             - [central.sonatype.com](https://central.sonatype.com/artifact/io.github.ronickg/${{ inputs.library }}/${{ steps.version.outputs.fullVersion }})
+
+            ### Verification
+            `${{ steps.report.outputs.reportFile }}` records the upstream checksum and signature checks, the toolchain and the SHA-256 of every published file. Each AAR, the bundle and the report carry a signed build-provenance attestation:
+            ```sh
+            gh attestation verify openssl-<version>.aar --repo ${{ github.repository }}
+            ```
           draft: false
           prerelease: false
         env:

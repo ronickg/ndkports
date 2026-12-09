@@ -141,6 +141,30 @@ tasks.register<DefaultTask>("verifyOpenSSL") {
         }
 
         println("GPG signature verification succeeded (primary key $primaryKey).")
+
+        val gpgResult = if (status.toString().contains("[GNUPG:] EXPKEYSIG "))
+            "good signature (made before the signing key expired)"
+        else
+            "good signature"
+
+        // Kept as a release asset by the workflow, so the proof outlives the run logs.
+        val record = rootProject.layout.buildDirectory
+            .file("verification/${project.name}-source.txt").get().asFile
+        record.parentFile.mkdirs()
+        record.writeText(
+            """
+            |Upstream source:   $opensslDownloadUrl
+            |Signature:         $opensslAscUrl
+            |Key bundle:        $opensslPubkeysUrl
+            |SHA-256 expected:  $expectedHash (from $opensslSha256Url)
+            |SHA-256 actual:    $actualHash
+            |SHA-256 match:     yes
+            |GPG result:        $gpgResult
+            |GPG primary key:   $primaryKey (pinned)
+            |gpgv status:
+            |${status.toString().trim().lines().joinToString("\n") { "  $it" }}
+            |""".trimMargin()
+        )
     }
 }
 
