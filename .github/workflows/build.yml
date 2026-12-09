@@ -49,7 +49,10 @@ jobs:
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         with:
           ndk-version: r27d
-          local-cache: true
+          # No local-cache: it copies the NDK with Node's cp, which rewrites the
+          # relative clang -> clang-18 symlinks into absolute tool-cache paths that
+          # dangle on the next runner, and OpenSSL's Configure then finds no clang.
+          local-cache: false
 
       - name: Install Meson and Ninja
         run: |
