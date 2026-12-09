@@ -193,6 +193,7 @@ val buildTask = tasks.register<AdHocPortTask>("buildPort") {
             )
 
             env("ANDROID_NDK", toolchain.ndk.path.absolutePath)
+            env("ANDROID_NDK_ROOT", toolchain.ndk.path.absolutePath)  // Configure prefers this over ANDROID_NDK
             env("PATH", "${toolchain.binDir}:${System.getenv("PATH")}")
         }
 
@@ -200,6 +201,7 @@ val buildTask = tasks.register<AdHocPortTask>("buildPort") {
             args("make", "-j$ncpus", "SHLIB_EXT=.so")
 
             env("ANDROID_NDK", toolchain.ndk.path.absolutePath)
+            env("ANDROID_NDK_ROOT", toolchain.ndk.path.absolutePath)  // Configure prefers this over ANDROID_NDK
             env("PATH", "${toolchain.binDir}:${System.getenv("PATH")}")
         }
 
@@ -207,6 +209,7 @@ val buildTask = tasks.register<AdHocPortTask>("buildPort") {
             args("make", "install_sw", "SHLIB_EXT=.so")
 
             env("ANDROID_NDK", toolchain.ndk.path.absolutePath)
+            env("ANDROID_NDK_ROOT", toolchain.ndk.path.absolutePath)  // Configure prefers this over ANDROID_NDK
             env("PATH", "${toolchain.binDir}:${System.getenv("PATH")}")
         }
     }
