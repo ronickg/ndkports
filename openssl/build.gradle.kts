@@ -19,6 +19,7 @@ val snapshotVersion = projectConfig["snapshotVersion"] ?: ""
 val opensslDownloadUrl = "https://github.com/openssl/openssl/releases/download/openssl-${libVersion}/openssl-${libVersion}.tar.gz"
 val opensslSha256Url = "${opensslDownloadUrl}.sha256"
 val opensslAscUrl = "${opensslDownloadUrl}.asc"
+val opensslPubkeysUrl = "https://openssl-library.org/source/pubkeys.asc"
 
 group = "io.github.ronickg"
 version = if (snapshotVersion.isNotEmpty()) "$libVersion-$snapshotVersion" else libVersion
@@ -98,23 +99,72 @@ tasks.register<DefaultTask>("verifyOpenSSL") {
             println("SHA256 verification succeeded.")
         }
 
-        // Import OpenSSL PGP key first
+        // OpenSSL rotated its release key in 2026 (3.5.9+ is signed by a subkey of
+        // B146647E...), so import the official bundle into a throwaway keyring and
+        // accept a signature only if its primary key is one of the pinned ones.
+        val trustedPrimaryKeys = setOf(
+            "B146647E45A7B33947AB226B2A2C87D161692D40", // OpenSSL release signing key (2026-)
+            "BA5473A2B0587B07FB27CF2D216094DFD0CB81EF", // OpenSSL release signing key (2024-2026)
+            "EFC0A467D613CB83C7ED6D30D894E2CE8B3D79F5", // OpenSSL OMC (older releases)
+        )
+        // gpgv against a dearmored keyring: no gpg-agent, no user keyring touched.
+        val gnupgHome = project.layout.buildDirectory.dir("openssl-gnupg").get().asFile
+        gnupgHome.deleteRecursively()
+        gnupgHome.mkdirs()
+        val keysFile = File(gnupgHome, "pubkeys.asc")
+        val keyringFile = File(gnupgHome, "openssl.gpg")
+        URL(opensslPubkeysUrl).openStream().use { input ->
+            keysFile.outputStream().use { output -> input.copyTo(output) }
+        }
         exec {
             commandLine(
-                "gpg",
-                "--keyserver",
-                "keyserver.ubuntu.com",
-                "--recv-keys",
-                "BA5473A2B0587B07FB27CF2D216094DFD0CB81EF"  // OpenSSL release signing key
+                "gpg", "--homedir", gnupgHome.absolutePath, "--batch", "--yes",
+                "--dearmor", "-o", keyringFile.absolutePath, keysFile.absolutePath
             )
         }
 
-        // Verify the signature
+        val status = java.io.ByteArrayOutputStream()
         exec {
-            commandLine("gpg", "--verify", ascFile.absolutePath, sourceFile.absolutePath)
+            commandLine(
+                "gpgv", "--status-fd", "1", "--keyring", keyringFile.absolutePath,
+                ascFile.absolutePath, sourceFile.absolutePath
+            )
+            standardOutput = status
+        }
+        // VALIDSIG <signing key fpr> ... <primary key fpr> (last field)
+        val primaryKey = status.toString().lineSequence()
+            .firstOrNull { it.startsWith("[GNUPG:] VALIDSIG ") }
+            ?.trim()?.split(" ")?.last()
+            ?: throw GradleException("GPG verification produced no VALIDSIG:\n$status")
+        if (primaryKey !in trustedPrimaryKeys) {
+            throw GradleException("OpenSSL tarball is signed by untrusted primary key $primaryKey")
         }
 
-        println("GPG signature verification succeeded.")
+        println("GPG signature verification succeeded (primary key $primaryKey).")
+
+        val gpgResult = if (status.toString().contains("[GNUPG:] EXPKEYSIG "))
+            "good signature (made before the signing key expired)"
+        else
+            "good signature"
+
+        // Kept as a release asset by the workflow, so the proof outlives the run logs.
+        val record = rootProject.layout.buildDirectory
+            .file("verification/${project.name}-source.txt").get().asFile
+        record.parentFile.mkdirs()
+        record.writeText(
+            """
+            |Upstream source:   $opensslDownloadUrl
+            |Signature:         $opensslAscUrl
+            |Key bundle:        $opensslPubkeysUrl
+            |SHA-256 expected:  $expectedHash (from $opensslSha256Url)
+            |SHA-256 actual:    $actualHash
+            |SHA-256 match:     yes
+            |GPG result:        $gpgResult
+            |GPG primary key:   $primaryKey (pinned)
+            |gpgv status:
+            |${status.toString().trim().lines().joinToString("\n") { "  $it" }}
+            |""".trimMargin()
+        )
     }
 }
 
@@ -184,8 +234,8 @@ publishing {
                 url.set(repoUrl)
                 licenses {
                     license {
-                        name.set("Dual OpenSSL and SSLeay License")
-                        url.set("https://www.openssl.org/source/license-openssl-ssleay.txt")
+                        name.set("Apache-2.0")
+                        url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
                         distribution.set("repo")
                     }
                 }
